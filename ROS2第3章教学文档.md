@@ -13,7 +13,7 @@
 ```
 ~/ros2-learning/chapt3/
 ├── novel1.txt / novel2.txt / novel3.txt          # 小说文本，用 python http.server 提供下载
-└── topic_ws/                                      # 工作空间（workspace）
+├── topic_ws/                                      # 工作空间 1：课堂示例
     └── src/                                       # 所有源码放这里
         ├── demo_python_topic/                     # Python 功能包：小说发布/订阅
         │   ├── demo_python_topic/
@@ -32,7 +32,27 @@
             └── package.xml
 ```
 
-这 4 个源码文件 + 2 个包的构建配置，就是第 3 章的全部内容。它们组成两条独立的"话题链路"：
+后来你又提交了**话题综合练习**，相当于第 3 章的"毕业设计"：
+
+```
+~/ros2-learning/chapt3/topic_practice_ws/          # 工作空间 2：综合实战
+    └── src/
+        ├── status_interfaces/                     # ← 自定义消息包（主角 5）
+        │   ├── msg/SystemStatus.msg               #    定义"系统状态"的数据格式
+        │   ├── CMakeLists.txt
+        │   └── package.xml
+        ├── status_publisher/                      # Python 包：采集并发布（主角 6）
+        │   ├── status_publisher/sys_status_pub.py
+        │   ├── package.xml / setup.py / setup.cfg
+        │   └── resource/
+        └── status_display/                        # C++ 包：Qt 窗口显示（主角 7）
+            ├── src/hello_qt.cpp                   #    Qt 入门 10 行（垫场节目）
+            ├── src/sys_status_display.cpp
+            ├── CMakeLists.txt
+            └── package.xml
+```
+
+这 7 个源码文件 + 5 个包的构建配置，就是第 3 章从课堂示例到综合实战的全部内容，组成三条"话题链路"：
 
 ```
 链路 A（Python · 小说朗读）
@@ -47,6 +67,15 @@
 │  (仿真器)    │  Pose 消息    │  (P控制器节点)    │  Twist 消息      │  (海龟动)  │
 └──────────────┘  ~60次/秒     └──────────────────┘                  └────────────┘
                         turtle_circle 则绕过订阅，直接定时发 /turtle1/cmd_vel
+
+链路 C（综合实战 · Python 发布 + 自定义消息 + C++/Qt 订阅）
+┌─────────────────────┐  sys_status 话题   ┌──────────────────────┐
+│  sys_status_pub     │ ────────────────→ │  sys_status_display  │ ──→ QLabel 窗口显示
+│  (Python·psutil采集)│ SystemStatus 消息  │  (C++·Qt 界面)       │
+└─────────────────────┘    每秒 1 条       └──────────────────────┘
+          │                                        │
+          └──────── status_interfaces ─────────────┘
+              （自定义消息包：双方共享的"合同"）
 ```
 
 一句话总结第 3 章：**把一个"程序"拆成多个"节点"，让它们用"话题"对话，而对话的语法由"功能包 + 工作空间"这套工程规则管理。** 下面逐层拆开。
@@ -449,7 +478,7 @@ def main():
 | `source = node.get_parameter(...).value` | 读参数（可用命令行覆盖，见实验 4-1） | 用不了参数化功能 |
 | `node.download(source)` | 下载小说塞满队列 | 队列永远空，timer_callback 的 if 永远不成立——**程序"正常"运行但一行都不发**（这个"静默失败"值得记住：没有报错 ≠ 在干活） |
 | `rclpy.spin(node)` | **进入事件循环，从此 main 的执行流停在这行**（详见第 5 节）。Ctrl+C 或 shutdown 之前不返回 | `__init__` 只执行一次就退出进程——**发布者创建完程序就结束，一条消息都发不出去** |
-| `except (KeyboardInterrupt, ExternalShutdownException): return` | **优雅退出**：Jazzy 下你按 Ctrl+C，信号处理器关闭上下文，spin 抛出异常（不同版本抛 KeyboardInterrupt 或 ExternalShutdownException，所以两个都接住最稳——**你这行写得完全正确，是 Jazzy 的标准写法**） | 去掉就打 traceback（你另一个节点 novel_sub_node 就有这个问题，见第 8 节） |
+| `except (KeyboardInterrupt, ExternalShutdownException): return` | **优雅退出**：Jazzy 下你按 Ctrl+C，信号处理器关闭上下文，spin 抛出异常（不同版本抛 KeyboardInterrupt 或 ExternalShutdownException，所以两个都接住最稳——**你这行写得完全正确，是 Jazzy 的标准写法**） | 去掉就打 traceback（你另一个节点 novel_sub_node 就有这个问题，见第 9 节） |
 | `except (ValueError, requests.RequestException) as exc:` | 接住"小说地址非法/网络失败"，打成 ROS 错误日志 | 下载失败时打裸 traceback，不友好 |
 | `finally:` 块 | **无论怎么退出都执行**：`destroy_node()` 释放节点资源（销毁发布者、定时器、向 DDS 注销）；`rclpy.shutdown()` 关闭全局环境。`if rclpy.ok():` 防止重复关闭 | 短期看不出问题，长期看是资源泄漏 + 下次同进程初始化可能报错的习惯问题 |
 
@@ -481,7 +510,7 @@ ros2 node info /novel_pub                        # 预期：看到 Publishers: n
 kill %1                                          # 收掉后台任务
 ```
 
-- **现象说明**：`main` 里传的字符串 `'novel_pub'` 通过 `super().__init__(node_name)` 变成了全网唯一的节点 ID——ROS 的可视化/调试工具全靠它认节点。**同名的两个节点不能共存**（后启动的会把前者踢下线或被拒，这也是后面第 8 节一个小伏笔）。
+- **现象说明**：`main` 里传的字符串 `'novel_pub'` 通过 `super().__init__(node_name)` 变成了全网唯一的节点 ID——ROS 的可视化/调试工具全靠它认节点。**同名的两个节点不能共存**（后启动的会把前者踢下线或被拒，这也是后面第 9 节一个小伏笔）。
 
 ---
 
@@ -646,7 +675,7 @@ def main():
 
 | 代码行 | 在做什么 | 谁在调用 | 删掉会怎样 |
 |---|---|---|---|
-| `import espeakng` | 导入 TTS（文字转语音）库，**普通 pip 包，与 ROS 无关** | `speak_thread` | `ros2 run` 启动即 ImportError 崩溃（见第 8 节改进建议） |
+| `import espeakng` | 导入 TTS（文字转语音）库，**普通 pip 包，与 ROS 无关** | `speak_thread` | `ros2 run` 启动即 ImportError 崩溃（见第 9 节改进建议） |
 | `self.novel_queue_ = Queue()` | 第二个队列！和发布端的队列**作用不同**：这个是把"快回调"和"慢朗读"解耦的**生产者-消费者队列** | `novel_callback` 生产、`speak_thread` 消费 | 朗读和回调耦合，见下 |
 | `self.create_subscription(String,'novel',self.novel_callback,10)` | 注册订阅：话题名+类型和发布端**必须完全一致**；第三个参数是回调函数本体（不是调用！没有括号！） | 执行器在收到消息时调用 `novel_callback` | 没人收到小说 |
 | `self.speech_thread_ = threading.Thread(...)` + `.start()` | 起一个**独立于执行器线程**的朗读线程。**为什么必须这样做**：朗读一句话要几秒（`speaker.wait()` 阻塞），如果直接在 `novel_callback` 里朗读，就复现了实验 5-3 的灾难——回调阻塞，执行器停摆，消息堆积被丢 | 操作系统调度 | 回调里直接 `speaker.say` → 消息越积越多、大量被 QoS 丢弃 |
@@ -750,7 +779,7 @@ install(TARGETS turtle_circle turtle_control
 ament_package()                                 # 收尾：向 ament 包管理系统登记本包（相当于 Python 包的 resource 标记）
 ```
 
-**`add_executable` 是 C++ 包的 `entry_points`**：Python 里你声明"函数当入口"，C++ 里你声明"哪个 .cpp 编译成哪个可执行文件"。**每新增一个 .cpp 节点文件，必须加两行（add_executable + ament_target_dependencies）+ 把名字塞进 install**——这是 C++ 包比 Python 包"繁琐"的根源，也是第 10 节自测题 9 的考点。
+**`add_executable` 是 C++ 包的 `entry_points`**：Python 里你声明"函数当入口"，C++ 里你声明"哪个 .cpp 编译成哪个可执行文件"。**每新增一个 .cpp 节点文件，必须加两行（add_executable + ament_target_dependencies）+ 把名字塞进 install**——这是 C++ 包比 Python 包"繁琐"的根源，也是第 11 节自测题 9 的考点。
 
 `BUILD_TESTING` 那段（find_package ament_lint_auto...）是测试/lint 配置，照抄即可，不影响功能。
 
@@ -879,7 +908,7 @@ public:
 
 **三个关键设计理解题（比逐行更重要）**：
 
-1. **这个节点没有 timer 也能"循环"？** 对。turtlesim 以约 60Hz 不断发布 `/turtle1/pose`，你的订阅回调每秒被触发 ~60 次，**每次回调末尾 publish 一条速度指令**——"别人发消息"充当了这个节点的心跳。这就是订阅驱动式控制（对比 turtle_circle 的定时器驱动式）。注释掉的 timer 行是课程演进痕迹（先讲定时器方案再换成订阅方案），留着不影响运行，但建议删（第 8 节）。
+1. **这个节点没有 timer 也能"循环"？** 对。turtlesim 以约 60Hz 不断发布 `/turtle1/pose`，你的订阅回调每秒被触发 ~60 次，**每次回调末尾 publish 一条速度指令**——"别人发消息"充当了这个节点的心跳。这就是订阅驱动式控制（对比 turtle_circle 的定时器驱动式）。注释掉的 timer 行是课程演进痕迹（先讲定时器方案再换成订阅方案），留着不影响运行，但建议删（第 9 节）。
 2. **一条 publish 链两次跨进程**：pose 从 turtlesim 进程 → 你的进程（第 1 次跨进程），cmd_vel 从你的进程 → turtlesim 进程（第 2 次）。你的节点在中间做"翻译"：位姿→速度。
 3. **`explicit`** 是好东西：防止 `TurtleControlNode n = "some_string";` 这种隐式转换的意外写法，强制大家用 `TurtleControlNode n("...")`。你写上了，加分项。
 
@@ -914,7 +943,7 @@ publisher_->publish(msg);               // 每次回调必发（哪怕全 0：�
 
 - **P 控制的直觉**：像端着水杯走向桌子——偏得多就走快/转快（正比），接近了自然减速（distance 变小），0.1 米内当作"到了"。
 - **为什么每次都 publish**（包括速度为 0 时）：turtlesim 的速度是"保持型"——发一次 1.0 m/s 它就一直走。到了目标点必须持续发 0 才停得住。**不发 = 失去控制权**，这是机器人控制的通用铁律（后来的"看门狗/心跳停机"机制都源于此思想）。
-- **`fabs(angle)` 的问题**：见第 8 节体检报告第 5 条（它不是编译错误，但行为可优化）。
+- **`fabs(angle)` 的问题**：见第 9 节体检报告第 5 条（它不是编译错误，但行为可优化）。
 
 **🧪 验证实验 7-2：跑通 C++ 链路 + 调整参数看行为**
 
@@ -943,9 +972,284 @@ ros2 topic hz /turtle1/cmd_vel          # 预期：约 60 Hz —— 印证"订�
 
 ---
 
-## 8. 你的代码体检报告（逐条：问题 → 影响 → 修正版）
+## 8. 综合实战：topic_practice_ws（自定义消息 + Python 采集 + C++/Qt 显示）
 
-以下是把你仓库当真实项目 review 的结果。**没有一条是"编译不过"级别的大错**（能跑），但每一条都值得修，按严重程度排序。
+> 这一章基于你新提交的 `chapt3/topic_practice_ws`。前三条链路用的是"现成消息 + 简单终端输出"，这条链路是**真实机器人项目的标准形态**：自定义数据格式 + 采集节点 + 跨语言 GUI 显示节点。学完这章，你第 3 章才算真正"毕业"。
+
+### 8.0 三个包的分工：为什么拆成三个
+
+```
+┌─────────────────┐      ┌──────────────────┐      ┌─────────────────┐
+│ status_publisher │      │ status_interfaces │      │ status_display  │
+│  Python·采集发布 │ 依赖 │   自定义消息包     │ 依赖 │  C++·Qt 显示    │
+└─────────────────┘ ───→ └──────────────────┘ ←─── └─────────────────┘
+```
+
+- **status_interfaces**：只定义"数据长什么样"（SystemStatus.msg），不含任何逻辑。
+- **status_publisher**：负责数据**从哪来**（psutil 读系统状态）。
+- **status_display**：负责数据**怎么呈现**（Qt 窗口）。
+
+为什么消息定义要**独立成一个包**，而不是塞进 publisher 包里？三个理由：
+
+1. **双语言都要用**：发布方是 Python（`from status_interfaces.msg import SystemStatus`），显示方是 C++（`#include <status_interfaces/msg/system_status.hpp>`）。如果定义放在 ament_python 包里，C++ 包没法对它声明编译依赖（构建体系不同）——依赖方向会乱成一团。
+2. **接口是契约**：消息字段一变，两边都受影响。独立成包、依赖关系显式声明（两边 package.xml 都 `<depend>status_interfaces</depend>`），谁动了契约一目了然。
+3. **复用**：明天再加一个"把状态存数据库"的节点，直接 depend 接口包就行，完全不碰发布方。
+
+还记得第 11 节 Q10 的结论吗——"统一消息来源（标准包或自己的接口包）是硬规矩"。**你现在提交的 status_interfaces 正是这个规矩的正确实践**。
+
+### 8.1 status_interfaces：自定义你的消息
+
+之前三条链路用的是现成的 String/Twist/Pose。现在你要**自己定义消息**——这是"发布/订阅双方必须用同一个类型"这条规矩的必然要求：你的数据结构，标准库里没有。
+
+你的消息定义 `status_interfaces/msg/SystemStatus.msg`（逐行）：
+
+```python
+builtin_interfaces/Time stamp # 记录时间戳      ← 类型是"另一个消息"（嵌套）
+string host_name             # 主机名称         ← string 自解释
+float32 cpu_percent          # CPU 使用率        ← float32：约 1600 万以内精确
+float32 memory_percent       # 内存使用率
+float32 memory_total         # 内存总大小（MB）
+float32 memory_available     # 剩余内存（MB）
+float64 net_sent             # 网络累计发送量（MB）← float64：精度到 10 的 15+ 次方
+float64 net_recv             # 网络累计接收量（MB）
+```
+
+四个值得注意的设计点：
+
+1. **语法**：每行 `类型 字段名`，`#` 后是注释。**这个 .msg 文件本身不是代码**，是一份"合同文本"。
+2. **float32 vs float64 有讲究**：float32 只有 24 位有效精度（最多精确表示约 1600 万）。CPU 百分比 0~100，float32 足够；但网络**累计**发送量会一直涨（一台跑几个月的服务器可能上 GB→MB 计数可能很大），用 float64 保险。**数据类型选择背后是"值的量级和精度需求"**，不是随手填的。
+3. **stamp 用 `builtin_interfaces/Time` 而不是裸的 int/float**：这是 ROS 标准时间类型（秒+纳秒两个字段）。好处：① 全生态统一格式，工具认识；② 将来接仿真时间（机器人仿真里"时间流速"可调）不需要改接口。**给数据打时间戳是消息设计的行业惯例**——数据没有时间戳，拿到手就不知道它是"多久以前的"。
+4. **字段类型可以嵌套另一个消息**：`builtin_interfaces/Time` 是 ROS 最底层的标准消息之一，你的 SystemStatus 把它当字段用——就像搭积木。
+
+**msg 文件怎么变成能用的代码**——看 `status_interfaces/CMakeLists.txt` 的核心三行：
+
+```cmake
+find_package(rosidl_default_generators REQUIRED)   # 找到"合同翻译器"：消息代码生成器
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/SystemStatus.msg"                           # 输入：你的合同文本
+  DEPENDENCIES builtin_interfaces                  # 字段里用了别的包的消息 → 声明
+)
+ament_export_dependencies(rosidl_default_runtime)  # 让依赖本包的下游能找到生成的类型
+```
+
+`rosidl_generate_interfaces` 在**编译期**把 .msg 翻译成两份"合同副本"：
+
+- Python 副本：`status_interfaces.msg.SystemStatus` 类，装进 install 的 site-packages（给 status_publisher 用）
+- C++ 副本：`status_interfaces/msg/system_status.hpp` 头文件 + 类型支持库（给 status_display 用）
+
+之后双方使用它，和使用 String/Twist 完全一样——**你已经从"消息的消费者"升级为"消息的生产者"**。
+
+package.xml 里三个新面孔：`build_depend rosidl_default_generators`（编译期需要跑生成器）、`exec_depend rosidl_default_runtime`（运行期加载类型支持）、`member_of_group rosidl_interface_packages`（自我声明"我是接口包"）。
+
+**改 .msg 的铁律**：必须重新 colcon build；想精准地"只重编接口包 + 依赖它的包"，用：
+
+```bash
+colcon build --packages-above status_interfaces   # 它和它的所有下游
+colcon build --packages-select status_interfaces  # 只编它自己（下游不编）
+```
+
+**🧪 验证实验 8-1：看 ROS 给你生成的"合同"**
+
+```bash
+cd ~/ros2-learning/chapt3/topic_practice_ws
+source /opt/ros/jazzy/setup.bash && colcon build && source install/setup.bash
+ros2 interface show status_interfaces/msg/SystemStatus
+ros2 interface show std_msgs/msg/String        # 对照：标准包的消息也是同一种"合同"
+```
+
+- **预期现象**：打印出 8 个字段的类型和注释，格式和 .msg 文件一致。
+- **现象说明**：自定义消息和标准消息在 ROS 里**地位完全平等**——类型是 ROS 的一等公民，有专门的查询工具。你自己的 SystemStatus 和 String 的差距，只是"谁的合同"而已。
+
+### 8.2 status_publisher（Python）：模板的第二次应用
+
+先别逐行读，先做一件事：**和你自己的 novel_pub_node 并排放**——
+
+| 模板槽位 | novel_pub_node.py | sys_status_pub.py |
+|---|---|---|
+| 发布者 | `create_publisher(String, 'novel', 10)` | `create_publisher(SystemStatus, 'sys_status', 10)` |
+| 节拍器 | `create_timer(5, self.timer_callback)` | `create_timer(1.0, self.timer_callback)` |
+| 数据源 | requests 下载小说 | psutil 读系统状态 |
+| 回调组装发布 | `msg = String(); msg.data = line; publish` | `msg = SystemStatus(); 填 8 个字段; publish` |
+
+**骨架一模一样**——这就是第 4 章说的"Node 半成品基类 + 你填业务"的威力：掌握了模板，换业务只是换数据源和字段。逐行讲只挑新增知识点：
+
+```python
+import psutil                                       # 读 CPU/内存/网络的库（pip install psutil 或 sudo apt install python3-psutil）
+from status_interfaces.msg import SystemStatus      # ← 导入你自己定义的消息（和 import String 同款语法！）
+```
+
+```python
+msg.stamp = self.get_clock().now().to_msg()         # ← 重点行，三层拆解：
+```
+
+- `self.get_clock()`：拿到**节点的时钟**。为什么不用 Python 的 `datetime.now()`？——ROS 的时钟可以切换数据源（墙钟/仿真钟），所有 ROS 组件统一从 clock 拿时间，将来做仿真时间同步时你的代码**一行都不用改**。用 datetime 就把这个未来堵死了。
+- `.now()`：得到 ROS 的 Time 对象（秒+纳秒）。
+- `.to_msg()`：转成消息能装的 `builtin_interfaces/Time`。（Time 对象本身不能直接塞进消息，要转一次。）
+
+```python
+msg.memory_total = memory_info.total / 1024 / 1024  # 字节 → MB，在发布端统一单位
+```
+
+**在发布端把单位换算好**是重要的工程习惯：订阅者可能有十个，如果发布的是原始字节数，每个订阅者都要自己除一遍（还可能有人忘了除）。契约里写明单位（字段注释"MB"），下游拿来就用。
+
+main 里一个细节：`rclpy.init(args=args)`——比之前的 `rclpy.init()` 多透传了命令行参数（main 签名也多了 `args=None`，由入口脚本传入 sys.argv）。这让你能用 `--ros-args -p xxx:=yyy` 覆盖参数，是更规范的写法。
+
+**这个节点唯一的问题**：main 的 Ctrl+C 处理又是"裸奔"版（`finally` 里 `rclpy.shutdown()` 也没判断 `rclpy.ok()`）——老毛病复发，见第 9 节 ⑨。
+
+**🧪 验证实验 8-2：不写一行 GUI，消费你的数据**
+
+```bash
+# T1:
+ros2 run status_publisher sys_status_pub
+# T2:
+ros2 topic echo /sys_status
+ros2 topic hz /sys_status
+# 折腾：T1 里跑个吃 CPU 的东西，看数据变化
+yes > /dev/null &
+```
+
+- **预期现象**：echo 每秒打印 8 个字段的实时值（`yes` 跑起来后 cpu_percent 明显上涨）；hz 显示约 1.0。
+- **现象说明**：**采集和显示是解耦的**——你不写任何显示代码，数据照样可看、可录、可回放（rosbag，后续章节）。这就是"采集/显示分包"换来的生态红利：echo 只是众多"随手就能接上"的消费者之一。
+
+### 8.3 status_display（C++ + Qt）：两个事件循环的共舞
+
+先跑垫场节目 `hello_qt.cpp`（全文件只有 10 行，却是理解后面一切的钥匙）：
+
+```cpp
+#include <QApplication>
+#include <QLabel>
+
+int main(int argc, char *argv[])
+{
+    QApplication app(argc, argv);   // Qt 的"rclcpp::init"：初始化 GUI 运行环境
+    QLabel label("Hello Qt");       // 一个文本框控件
+    label.show();                   // 显示窗口
+    return app.exec();              // ← Qt 版的 spin()：进入事件循环，直到窗口关闭
+}
+```
+
+**关键认知：`app.exec()` 和 `rclpy.spin()` 是同一种东西**——事件循环：等事件 → 派发处理。Qt 等的是鼠标/键盘/窗口重绘事件，ROS 等的是消息/定时器。你的 status_display 要**同时跑两个事件循环**，全文件的难点都源于此。
+
+#### 节点类部分
+
+```cpp
+class SysStatusDisplay : public rclcpp::Node
+{
+private:
+    rclcpp::Subscription<SystemStatus>::SharedPtr subscriber_;
+    QLabel *label_;                                                 // Qt 控件，裸指针
+
+public:
+    SysStatusDisplay() : Node("sys_status_display"), label_(new QLabel())
+    {
+        subscriber_ = create_subscription<SystemStatus>(
+            "sys_status", 10,
+            [this](const SystemStatus::SharedPtr msg) {            // ← lambda 回调！
+                const QString text = get_qstr_from_msg(msg);
+                QMetaObject::invokeMethod(
+                    label_, [label = label_, text]() {             // ← 按值捕获！
+                        label->setText(text);
+                        label->adjustSize();
+                    },
+                    Qt::QueuedConnection);                         // ← 跨线程投递！
+            });
+        label_->setText(get_qstr_from_msg(std::make_shared<SystemStatus>()));
+        label_->show();
+    }
+    ~SysStatusDisplay() override { delete label_; }                // 裸指针要手动 delete
+```
+
+三个重点，一个比一个重要：
+
+**重点 1：lambda 回调**。还记得第 7.4 节坑 2 里 `std::bind(&类::回调, this, placeholders::_1)` 那行劝退代码吗？这里的 `[this](const SystemStatus::SharedPtr msg){...}` 就是它的现代等价写法——**课程在新代码里换了风格**（两个都是你自己仓库里的代码，正好对照学）。`[this]` 捕获对象指针（等价 bind 的 this），参数就是消息（等价 _1）。
+
+**重点 2：为什么回调里不能直接 `label_->setText(text)`（全文最重要的一处理解题）**。
+
+推理链：回调由谁调？→ 执行器。执行器跑在哪个线程？→ 看 main：spin 被放进了**子线程**（下面讲）。所以回调在**子线程**执行。而 Qt 的铁律：**GUI 控件只能在创建它的线程（这里是主线程）里操作**。
+
+解决方案就是 `QMetaObject::invokeMethod(label_, 任务, Qt::QueuedConnection)`：把"setText"这个任务**打包成事件，投递到 Qt 主线程的事件队列**，由主线程的事件循环（app.exec()）取出来执行。`Qt::QueuedConnection` 的意思就是"排队投递到目标对象所属线程"。
+
+**这不是 Qt 的怪癖，是所有 GUI 框架的通用约束**——浏览器 JS、Android、iOS 全是这样规定的。再对照你 Python 版 novel_sub_node 的设计（回调只入队、朗读交给别的线程），你会发现思想同源：**回调要快进快出，重活/有归属权的活，送到正确的线程去干**。
+
+**重点 3：`[label = label_, text]` 按值捕获**。这个 lambda 被投递出去后要"活过"当前函数返回，如果捕获引用，函数返回后引用就悬垂了（指向已销毁的局部变量）。所以 label 指针和 text 字符串都**拷贝一份**存进 lambda。`label = label_` 这种写法叫"初始化捕获"（C++14 语法：给捕获起个新名字）。
+
+`get_qstr_from_msg` 是纯字符串拼接（stringstream → QString），没有新知识。析构函数 `delete label_` 是裸指针的代价——C++ 没有垃圾回收，new 了就要 delete（用智能指针管 QLabel 也可以，课程为简洁用了裸指针+手动 delete，能接受）。
+
+#### main 部分：双循环的优雅握手（全仓库最难的 15 行）
+
+```cpp
+rclcpp::init(argc, argv);                          // ROS 世界初始化
+QApplication app(argc, argv);                      // Qt 世界初始化
+auto node = std::make_shared<SysStatusDisplay>();  // 构造节点（此时在主线程，QLabel 归主线程）
+
+rclcpp::on_shutdown([&app]() {                     // ① ROS 先退（Ctrl+C）→ 带走 Qt
+    QMetaObject::invokeMethod(&app, "quit", Qt::QueuedConnection);
+});
+std::thread spin_thread([&node]() {                // ② spin 搬进子线程！
+    rclcpp::spin(node);
+});
+QObject::connect(&app, &QCoreApplication::aboutToQuit, []() {   // ③ Qt 先退（关窗口）→ 带走 ROS
+    rclcpp::shutdown();
+});
+
+const int exit_code = app.exec();                  // ④ 主线程跑 Qt 事件循环（阻塞在这行）
+if (spin_thread.joinable()) {
+    spin_thread.join();                            // ⑤ 等 spin 线程收尾
+}
+return exit_code;
+```
+
+**为什么 spin 进子线程、app.exec() 留主线程？**——GUI 必须主线程（重点 2 的铁律反推），ROS 事件循环没有线程限制，所以它让位。
+
+**为什么 ①③ 两个方向都要留退路？**——用户可能按 Ctrl+C（ROS 侧先收到信号），也可能直接点窗口的 ×（Qt 侧先收到）。无论谁先退，另一边都能被"带"走，不留孤儿线程：
+
+- Ctrl+C 路径：ROS 上下文关闭 → `on_shutdown` 回调触发 → 投递 quit 给 Qt → `app.exec()` 返回 → join spin 线程 → 干净退出。
+- 关窗口路径：`aboutToQuit` 信号 → `rclcpp::shutdown()` → spin 内部的等待被打断、spin 返回 → join → 干净退出。
+
+**这就是真实机器人项目的"关闭"长什么样**。它比 Python 版的 try/finally 复杂一个量级，但逐个机制拆开看，每一个你都已经在前面章节见过（事件循环=第 5 章、跨线程投递=重点 2、优雅退出=第 4 章 finally）。**能独立把这 15 行讲到别人懂，就证明第 3 章你真学会了。**
+
+#### CMakeLists：两套链接方式同台
+
+```cmake
+find_package(Qt5 REQUIRED COMPONENTS Widgets)      # 找 Qt5 的 Widgets 组件（按钮/标签/窗口）
+add_executable(hello_qt src/hello_qt.cpp)
+target_link_libraries(hello_qt Qt5::Widgets)       # ← Qt 是普通第三方库：直接链接
+add_executable(sys_status_display src/sys_status_display.cpp)
+target_link_libraries(sys_status_display Qt5::Widgets)
+ament_target_dependencies(sys_status_display rclcpp status_interfaces)  # ← ROS 包：走 ament 依赖
+```
+
+**分工**：Qt 不属于 ROS 生态，用 CMake 原生的 `target_link_libraries`；ROS 的包用 `ament_target_dependencies`（它内部干的事一样——加头文件路径+链接库，只是替你处理了 ament 的安装目录规则）。**两种方式混用完全正常**，真实项目里几乎必然混用（GUI 库、OpenCV、Eigen 都是"外库"，ROS 包是"内库"）。
+
+package.xml 同样体现了"内外有别"：`build_depend qtbase5-dev`（**编译期**依赖：头文件和 .so 的开发包）、`exec_depend libqt5widgets5`（**运行期**依赖：运行时加载的库）——区分编译期/运行期依赖，和 8.1 里 rosidl 那两个依赖是同一种思维。
+
+编译前装依赖（一次即可）：`sudo apt install qtbase5-dev python3-psutil`。
+
+**🧪 验证实验 8-3：跑通整条链路 C**
+
+```bash
+# T1:
+cd ~/ros2-learning/chapt3/topic_practice_ws && source install/setup.bash
+ros2 run status_publisher sys_status_pub
+# T2（source 过同一工作空间）:
+ros2 run status_display sys_status_display
+# 预期：弹出窗口，每秒刷新 8 行系统状态；关掉窗口，T1 的 pub 还活着（解耦！）
+```
+
+- **现象说明**：① 跨语言链路通（Python 发→C++ 收）；**② 关掉显示窗口，发布者照常跑**——节点之间真的谁也不认识谁，显示端挂了不影响采集端，这就是分节点的容错红利。
+
+**🧪 验证实验 8-4（探索向，建议做）：亲手违反一次"GUI 线程铁律"**
+
+把回调里整段 `QMetaObject::invokeMethod(...)` 换成直接一行 `label_->setText(get_qstr_from_msg(msg));`，重编再跑（多跑几次、多开关几个窗口）：
+
+- **预期现象**：可能看起来正常工作；也可能某次刷新时窗口花屏、卡死，或直接段错误（Segmentation fault）——**每次跑结果都可能不一样**。
+- **现象说明**：这就是**数据竞争/未定义行为**最阴险的地方：不保证当场发作，但随时可能。确定性 bug 好查（必现），"偶尔崩"的 bug 最毒（难复现、难定位）。`invokeMethod + QueuedConnection` 就是这个问题的正解。以后面试被问"为什么跨线程不能直接更新 UI"，这个亲手做过的实验就是你的底气。
+
+---
+
+## 9. 你的代码体检报告（逐条：问题 → 影响 → 修正版）
+
+以下是把你仓库当真实项目 review 的结果（含你新提交的 topic_practice_ws）。**没有一条是"编译不过"级别的大错**（能跑），但每一条都值得修，按严重程度排序。
 
 ### ① README.md 用了 humble 路径（与 Jazzy 不匹配）
 
@@ -1038,11 +1342,42 @@ if (distance>0.1)
 - C++ `main` 没写 `return 0;`：C++ 标准允许 main 隐式返回 0，合法；显式写上更像"完成时态"的好习惯。
 - 你 README 写的 `chaptX` 泛化编译说明不错，但仓库里 chapt1 的 build 产物（CMakeCache.txt 等）被一起提交了（.gitignore 是后来加的？）——`git rm -r --cached chapt1/CMakeFiles chapt1/CMakeCache.txt ...` 可以清掉历史提交里的构建产物，仓库会干净很多。
 
-**值得表扬的三处**（不是彩虹屁，是有依据的）：pub 节点的 try/except/finally + `if rclpy.ok()` 是 Jazzy 下教科书级的退出清理；`declare_parameter` 参数化小说源是好工程直觉；C++ 构造函数写 `explicit`、成员初始化用 `{}` 统一初始化，都是超出课程要求的好习惯。
+### ⑨ sys_status_pub.py：Ctrl+C 裸奔（老毛病复发 + 传染性）
+
+新提交的 `status_publisher/status_publisher/sys_status_pub.py` 的 main：
+
+```python
+def main(args=None):
+    rclpy.init(args=args)
+    node = SystemStatusPub('sys_status_pub')
+    try:
+        rclpy.spin(node)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()     # ← Ctrl+C 时上下文已在关闭中，这里可能再抛异常
+```
+
+比 novel_sub_node 好一点（有 finally），但 spin 没接 `KeyboardInterrupt/ExternalShutdownException`（Ctrl+C 打 traceback），且 `rclpy.shutdown()` 没包 `if rclpy.ok()`。**注意这个问题的"传染性"**：你每写一个新节点就复制一遍这个模式，一个习惯错误会扩散到全仓库。建议：定一个你自己的标准 main 模板，以后所有节点照抄它——
+
+```python
+def main(args=None):
+    rclpy.init(args=args)
+    node = SystemStatusPub('sys_status_pub')
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):   # 顶部补：from rclpy.executors import ExternalShutdownException
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+```
+
+**值得表扬的四处**（不是彩虹屁，是有依据的）：pub 节点的 try/except/finally + `if rclpy.ok()` 是 Jazzy 下教科书级的退出清理；`declare_parameter` 参数化小说源是好工程直觉；C++ 构造函数写 `explicit`、成员初始化用 `{}` 统一初始化，都是超出课程要求的好习惯；**新提交里 status_display 的"双事件循环优雅握手"（8.3 节 main 的 15 行）和 status_interfaces 的接口包拆分，已经是准工程水准**——尤其 maintainer 邮箱也换成了真实邮箱，仓库的"对外形象"完整了。
 
 ---
 
-## 9. 完整运行手册（把第 3 章全部跑起来）
+## 10. 完整运行手册（把第 3 章全部跑起来）
 
 ```bash
 # 每个新终端都要先做：
@@ -1069,6 +1404,21 @@ ros2 run demo_cpp_topic turtle_control
 ros2 topic echo /turtle1/cmd_vel
 ros2 topic hz /turtle1/pose
 
+# ---------- 链路 C：系统状态监控（topic_practice_ws，先装依赖）----------
+# 一次性依赖：
+sudo apt install qtbase5-dev python3-psutil
+# 每个终端（注意：链路 C 的工作空间和链路 A/B 的 topic_ws 是两个！source 对应的）
+source /opt/ros/jazzy/setup.bash
+source ~/ros2-learning/chapt3/topic_practice_ws/install/setup.bash
+# 编译（首次）：
+cd ~/ros2-learning/chapt3/topic_practice_ws && colcon build
+# T1: 采集发布节点
+ros2 run status_publisher sys_status_pub
+# T2: Qt 显示节点（也可用 ros2 topic echo /sys_status 代替）
+ros2 run status_display sys_status_display
+# 也可以单独跑 Qt 入门垫场节目：
+ros2 run status_display hello_qt
+
 # ---------- 通用调试五件套 ----------
 ros2 node list           # 网里有哪些节点
 ros2 node info /novel_pub  # 某节点的发布/订阅清单
@@ -1079,7 +1429,7 @@ ros2 topic echo /novel   # 实时偷听某话题
 
 ---
 
-## 10. 自测 10 题（概念 4 / 动手 3 / 工程 3）
+## 11. 自测 12 题（概念 4 / 动手 3 / 工程 3 / 实战 2）
 
 做题规则：先不看答案，全部写在纸上或注释里，再对答案。题目全部针对**你仓库里的代码**。
 
@@ -1108,6 +1458,12 @@ ros2 topic echo /novel   # 实时偷听某话题
 **Q9.** 假设你要在 `demo_cpp_topic` 里新增第三个节点文件 `src/turtle_square.cpp`（发方轨迹），`CMakeLists.txt` 需要改哪几处？为什么 Python 包加一个新节点文件几乎不用动构建配置（除了 setup.py 一行），C++ 包却要动 CMakeLists 三处？再回答：用了 `--symlink-install` 后，改 `.py` 不用重编译，改 `.cpp` 为什么仍然必须 `colcon build`？
 
 **Q10.** 实验：sub 节点运行时，执行 `ros2 topic pub /novel std_msgs/msg/String "{data: 'test'}" --rate 1`。novel_sub 收得到吗？为什么两个都叫 String、都有 data 字段，却互不相认？（提示：想想"类型"在 ROS 里是怎么被唯一标识的。）如果要让你写一个能收 std_msgs/String 的订阅者，你代码里要改哪两处？
+
+**实战题（针对 topic_practice_ws）**
+
+**Q11.** 你的 `SystemStatus.msg` 为什么必须放在独立的 `status_interfaces` 包里，而不是定义在 `status_publisher` 包里？给出至少两个理由（其中一条和构建体系有关）。另外：`ros2 interface show status_interfaces/msg/SystemStatus` 能查到你的消息，说明 .msg 文件在 colcon build 之后变成了什么？
+
+**Q12.** `sys_status_display.cpp` 的订阅回调里，为什么不直接调用 `label_->setText(text)`，而要绕一大圈用 `QMetaObject::invokeMethod(..., Qt::QueuedConnection)`？如果直接调，故障是"必然崩溃"还是别的性质？再回答 main 的线程安排：为什么 `app.exec()` 必须留在主线程、`rclcpp::spin` 放进子线程？Ctrl+C 和"点窗口的 ×"两种退出分别走哪条代码路径？
 
 ---
 
@@ -1176,16 +1532,21 @@ def main():
 
 **A9.** CMakeLists 三处：① `add_executable(turtle_square src/turtle_square.cpp)`；② `ament_target_dependencies(turtle_square rclcpp geometry_msgs)`（若用到 turtlesim 消息则加）；③ 把 `turtle_square` 加进 `install(TARGETS turtle_circle turtle_control turtle_square DESTINATION ...)`。原因：C++ 是**编译型**语言，构建系统必须提前知道"哪个文件编成哪个可执行文件、链接哪些库、装到哪"——三件事对应三处配置；Python 是解释型，"可执行入口"只是 setup.py 里一行"函数名→命令名"的映射声明，加文件本身不需要构建。改 .cpp 必须重编译是因为 install 里的成品是**机器码二进制**，源码改了二进制不会自己变；改 .py 不用重编译（--symlink-install 下）是因为 install 里是指向 src 的**软链接**，解释器每次运行都现场读源码。
 
-**A10.** 收不到。虽然 `std_msgs/msg/String` 和 `example_interfaces/msg/String` 字段同名（都是 `string data`），但 ROS 的类型标识是**包名+消息名+字段定义生成的类型哈希**（`rosidl` 生成的 type support），两包的 String 哈希不同 → DDS 层认为**是两个不同的类型** → 匹配失败 → 无声断连（没报错，sub 安静）。验证：`ros2 topic pub` 会警告类型不匹配（或发布一个没人收的新话题）。改两处：sub 文件顶部 `from example_interfaces.msg import String` → `from std_msgs.msg import String`；`create_subscription` 里第一个参数换掉——话题名 'novel' 不用动（名字没变，只是类型换了，等于换了个频道）。核心认知：**"长得像"不算"同一个类型"，跨包的同名消息类型互不相认**；所以项目里统一消息来源（标准包或自己的接口包）是硬规矩，这也是后续章节"自定义 msg 放进独立 interface 包"的原因。
+**A10.** 收不到。虽然 `std_msgs/msg/String` 和 `example_interfaces/msg/String` 字段同名（都是 `string data`），但 ROS 的类型标识是**包名+消息名+字段定义生成的类型哈希**（`rosidl` 生成的 type support），两包的 String 哈希不同 → DDS 层认为**是两个不同的类型** → 匹配失败 → 无声断连（没报错，sub 安静）。验证：`ros2 topic pub` 会警告类型不匹配（或发布一个没人收的新话题）。改两处：sub 文件顶部 `from example_interfaces.msg import String` → `from std_msgs.msg import String`；`create_subscription` 里第一个参数换掉——话题名 'novel' 不用动（名字没变，只是类型换了，等于换了个频道）。核心认知：**"长得像"不算"同一个类型"，跨包的同名消息类型互不相认**；所以项目里统一消息来源（标准包或自己的接口包）是硬规矩——你新提交的 status_interfaces 正是这个规矩的实践，见第 8 节。
+
+**A11.** 理由至少三个（答出两个即算过，但要有"构建体系"那条）：① **双语言共享**：发布方是 Python、显示方是 C++，都要拿到消息定义；消息生成机制（rosidl）挂在 ament_cmake 接口包体系上，若定义放在 ament_python 的 status_publisher 包里，C++ 的 status_display 没法对它声明编译依赖（`find_package` + 链接都无从谈起），依赖关系会乱；② **接口是契约**：字段一变两边都受影响，独立成包 + 两边各自 `<depend>status_interfaces</depend>`，谁动了契约一目了然，且可用 `colcon build --packages-above status_interfaces` 精准重编下游；③ **复用**：以后加"存数据库/上报云端"的节点，直接依赖接口包即可，不用碰发布方。第二问：.msg 在构建时被 `rosidl_generate_interfaces`（rosidl_default_generators）翻译成了各语言的类型支持代码——Python 的 `status_interfaces.msg.SystemStatus` 类（装进 install 的 site-packages）+ C++ 的 `status_interfaces/msg/system_status.hpp` 头文件和类型支持库，`ros2 interface show` 读的就是这套注册后的信息。
+
+**A12.** 因为回调由 rclcpp 执行器调用，而 spin 被 main 放在了子线程，所以**回调运行在子线程**；Qt（和几乎所有 GUI 框架）的铁律是：**控件只能被创建它的线程（主线程）操作**。直接 setText 是跨线程操作 GUI，属于**未定义行为**——不是"必然崩溃"，而是**随机故障**：可能正常、可能花屏、可能段错误，复现率不稳定（这比必崩的 bug 更难查，参见实验 8-4）。`invokeMethod + Qt::QueuedConnection` 的做法是把"更新 UI"打包成事件投进 Qt 主线程队列，由 app.exec() 循环亲自执行。线程安排：GUI 必须主线程（铁律反推）→ `app.exec()` 占主线程；ROS 事件循环没有线程限制 → spin 进 `std::thread`。两条退出路径：**Ctrl+C** → ROS 上下文关闭 → `rclcpp::on_shutdown` 回调 → 投递 quit 给 Qt → `app.exec()` 返回 → `spin_thread.join()` → 退出；**点窗口 ×** → Qt `aboutToQuit` 信号 → `rclcpp::shutdown()` → spin 内部等待被打断、spin 返回 → join → 退出。两条路互为对方的"退路"，不留孤儿线程。
 
 ---
 
 ## 附：复习路线建议
 
-1. **第一遍（对照代码）**：开着仓库，按 3→4→5→6 的顺序，每节做完该节的验证实验（共 12 个，一个都别跳）。
+1. **第一遍（对照代码）**：开着仓库，按 3→4→5→6 的顺序，每节做完该节的验证实验（共 16 个，一个都别跳）。
 2. **第二遍（脱离文档）**：只看你的源码，逐行给自己讲"这行干嘛的、谁调用、删了会怎样"，讲不出来的回来查。
-3. **第三遍（自测）**：做 10 道题，动手题必须真上机。
-4. **修完第 8 节的 ①②⑤** 三个最值得修的问题，把修正 commit 推上你的仓库——这份"review 意见 + 修复"本身就是将来实习面试里"你做过什么"的好素材。
+3. **第三遍（实战）**：吃透第 8 节链路 C，重点是把 8.3 的"双事件循环 + 跨线程投递 + 优雅关闭"讲到能白板画出来——这是三条链路里最接近真实机器人项目的一个。
+4. **第四遍（自测）**：做 12 道题，动手题必须真上机。
+5. **修完第 9 节的 ①②⑤⑨** 四个最值得修的问题，把修正 commit 推上你的仓库——这份"review 意见 + 修复"本身就是将来实习面试里"你做过什么"的好素材。
 
 > 记住你的目标：2027 暑假实习。第 3 章这些概念（节点/话题/回调/事件循环）是所有机器人框架（ROS 2、ROS 1、甚至很多中间件）的公共语言，花一周吃透它，后面的传感器、TF、导航全部是它的变奏。
 
